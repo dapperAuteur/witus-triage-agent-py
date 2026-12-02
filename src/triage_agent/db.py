@@ -38,6 +38,9 @@ def _connect() -> DictConnection:
         require_env("STORAGE_DATABASE_URL"),
         connect_timeout=CONNECT_TIMEOUT_SECONDS,
         row_factory=dict_row,
+        # Same reason as checkpointer.CLIENT_ENCODING: text must come back as
+        # str even on a SQL_ASCII database.
+        client_encoding="utf8",
     )
 
 

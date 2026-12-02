@@ -33,6 +33,17 @@ from psycopg_pool import ConnectionPool
 from triage_agent.env import MissingEnvError, optional_env
 from triage_agent.schemas import STATE_MODEL_CLASSES
 
+# The TypeScript checkpointer uses a pg.Pool with max 3. psycopg_pool's
+# default min_size is 4, so min_size must be set too.
+POOL_MIN_SIZE = 1
+
+# A database created under the C locale defaults to SQL_ASCII. psycopg then
+# returns text columns as bytes, and PostgresSaver ends up writing resumed
+# checkpoints under a bytes-shaped thread id, so a resume in a new process
+# silently starts a different thread. Found on 2026-12-01 against a fresh
+# `initdb` cluster. Asking for UTF8 on the client side fixes it and changes
+# nothing on a UTF8 database.
+CLIENT_ENCODING = "utf8"
 POOL_MAX_SIZE = 3
 
 
@@ -71,8 +82,14 @@ def get_checkpointer() -> PostgresSaver:
     if _cache.pool is None:
         _cache.pool = ConnectionPool(
             conninfo=checkpointer_url(),
+            min_size=POOL_MIN_SIZE,
             max_size=POOL_MAX_SIZE,
-            kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+            kwargs={
+                "autocommit": True,
+                "prepare_threshold": 0,
+                "row_factory": dict_row,
+                "client_encoding": CLIENT_ENCODING,
+            },
             open=True,
         )
     if _cache.saver is None:
