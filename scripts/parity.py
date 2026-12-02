@@ -42,6 +42,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -116,6 +117,19 @@ def pin_environment(provider: str, with_db: bool) -> None:
         os.environ.pop("STORAGE_DATABASE_URL_UNPOOLED", None)
 
 
+def typescript_side_environ(environ: Mapping[str, str]) -> dict[str, str]:
+    """The environment handed to the TypeScript runner, minus empty values.
+
+    A `.env` copied from `.env.example` carries `KEY=` lines with nothing after
+    them. Passed through, an empty value blocks the real one in the TypeScript
+    repo's `.env.local` (dotenv never overrides a variable that is already set)
+    and then fails that repo's env check, which rejects empty strings. The
+    runner pins the provider, the fallback chain, and the database itself, so
+    dropping every empty value is safe.
+    """
+    return {key: value for key, value in environ.items() if value != ""}
+
+
 def run_python_side(
     submissions: list[dict[str, Any]], delay: float
 ) -> tuple[str, list[dict[str, Any]]]:
@@ -183,7 +197,7 @@ def run_typescript_side(
             encoding="utf-8",
         )
         env = {
-            **os.environ,
+            **typescript_side_environ(os.environ),
             "PARITY_PROVIDER": provider,
             "PARITY_WITH_DB": "true" if with_db else "false",
             "PARITY_DELAY_MS": str(int(delay * 1000)),

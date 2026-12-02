@@ -107,3 +107,13 @@ def test_report_counts_only_rows_where_both_sides_answered() -> None:
     assert (
         "| 3 | fixture-03 | feature_request | feature_request -> file_in_kb | error | n/a" in report
     )
+
+
+def test_typescript_side_environ_drops_empty_values() -> None:
+    # A .env copied from .env.example leaves `KEY=` lines; an empty value must
+    # not reach the TypeScript runner, or it masks the key in .env.local.
+    environ = {"MISTRAL_API_KEY": "", "GEMINI_API_KEY": "set", "PATH": "/usr/bin"}
+    assert parity.typescript_side_environ(environ) == {
+        "GEMINI_API_KEY": "set",
+        "PATH": "/usr/bin",
+    }
