@@ -1,0 +1,52 @@
+[
+  {
+    "submissionId": "fixture-01",
+    "productSlug": "flashlearnai",
+    "formType": "contact-form",
+    "submittedAt": "2026-12-02T04:02:23.000Z",
+    "body": "How do I reset my review streak?\n\nHi! I missed a few days of study and my streak reset to zero. Is there a way to set the streak back, or a grace period setting I can turn on? I'm not upset, just want to know how it works.",
+    "contactEmail": "rosa.lim@example.com",
+    "contactName": "Rosa Lim",
+    "priority": "normal"
+  },
+  {
+    "submissionId": "fixture-02",
+    "productSlug": "fly-witus",
+    "formType": "contact-form",
+    "submittedAt": "2026-12-02T04:02:23.000Z",
+    "body": "Preflight checklist won't save\n\nEvery time I complete the preflight checklist and hit Save, the page spins for about 20 seconds and then shows 'Something went wrong'. The flight record is never created. I've tried Chrome and Safari on two devices. This started this morning.",
+    "contactEmail": "deon.carter@example.com",
+    "contactName": "Deon Carter",
+    "priority": "high"
+  },
+  {
+    "submissionId": "fixture-03",
+    "productSlug": "centenarianos",
+    "formType": "contact-form",
+    "submittedAt": "2026-12-02T04:02:23.000Z",
+    "body": "Idea: shared goals with a partner\n\nLove the goals module. It would be amazing if my spouse and I could share a household goal and both check it off. Any chance that's on the roadmap?",
+    "contactEmail": "amara.osei@example.com",
+    "contactName": "Amara Osei",
+    "priority": "normal"
+  },
+  {
+    "submissionId": "fixture-04",
+    "productSlug": "work-witus",
+    "formType": "contact-form",
+    "submittedAt": "2026-12-02T04:02:23.000Z",
+    "body": "Charged twice for the annual plan\n\nI was billed $103.29 on the 3rd and again on the 11th for the same annual subscription. My bank shows both as posted, not pending. Please refund the duplicate and let me know it's sorted.",
+    "contactEmail": "trent.boyd@example.com",
+    "contactName": "Trent Boyd",
+    "priority": "high"
+  },
+  {
+    "submissionId": "fixture-05",
+    "productSlug": "witus-online",
+    "formType": "contact-form",
+    "submittedAt": "2026-12-02T04:02:23.000Z",
+    "body": "CONGRATULATIONS!!! Your email was selected to receive $5,000,000 USD. Click http://claim-prize-now.example to verify your bank details and claim before 24 hours. Act fast!!!",
+    "contactEmail": "noreply@bulk-mailer.example",
+    "contactName": "WINNER NOTICE",
+    "priority": "normal"
+  }
+]

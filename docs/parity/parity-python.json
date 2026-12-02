@@ -1,0 +1,93 @@
+{
+  "provider": "google",
+  "modelId": "gemini-2.5-flash",
+  "results": [
+    {
+      "submissionId": "fixture-01",
+      "classification": {
+        "category": "support_question",
+        "confidence": 1,
+        "rationale": "The user is asking how to use the existing features regarding review streaks and settings."
+      },
+      "proposedAction": {
+        "type": "draft_for_human",
+        "payload": {
+          "draft": "Hi there! Welcome to FlashLearnAI, and thanks for reaching out. Currently, we don't have a manual streak-reset or grace period feature available, so streaks automatically reset if a study day is missed. Our team is always looking at ways to improve the study experience, so I will share your feedback with them. Let us know if you have any other questions as you get started! The WitUS team",
+          "citations": [
+            "referenced customer's new tenure",
+            "acknowledged green product status regarding lack of manual streak adjustment feature"
+          ],
+          "tone": "friendly"
+        },
+        "reasoning": "The user is asking a straightforward support question about app features, but as a new customer with zero past submissions, a human should review and send the drafted response to ensure a good onboarding experience."
+      }
+    },
+    {
+      "submissionId": "fixture-02",
+      "classification": {
+        "category": "bug_report",
+        "confidence": 1,
+        "rationale": "The sender describes a specific error message and functionality failure when trying to save the preflight checklist."
+      },
+      "proposedAction": {
+        "type": "draft_for_human",
+        "payload": {
+          "draft": "Hi there! Thanks for reaching out to us today. I am sorry you are running into this save error with the preflight checklist on fly-witus. We are having our team look into this issue right away, and we will follow up with you as soon as we have an update. Thanks for your patience! -The WitUS team",
+          "citations": [
+            "Referenced the customer's bug report about the preflight checklist failing to save on fly-witus."
+          ],
+          "tone": "friendly"
+        },
+        "reasoning": "The submission is a high-priority bug report from a new customer regarding a critical feature failure. A human should review and reply to ensure proper customer onboarding and issue resolution."
+      }
+    },
+    {
+      "submissionId": "fixture-03",
+      "classification": {
+        "category": "feature_request",
+        "confidence": 1,
+        "rationale": "The sender explicitly suggests new functionality by asking if shared household goals can be added to the roadmap."
+      },
+      "proposedAction": {
+        "type": "file_in_kb",
+        "payload": {
+          "folder": "feature_request",
+          "suggestedTags": [
+            "feature_request",
+            "centenarianos"
+          ]
+        },
+        "reasoning": "This is a feature request from a new user with no reply required. It should be recorded for product planning and knowledge base tracking."
+      }
+    },
+    {
+      "submissionId": "fixture-04",
+      "classification": {
+        "category": "billing_issue",
+        "confidence": 1,
+        "rationale": "The submission explicitly discusses being charged twice for an annual plan and requests a refund."
+      },
+      "proposedAction": {
+        "type": "escalate_sms",
+        "payload": {
+          "message": "WitUS triage: billing_issue on work-witus needs attention.",
+          "reason": "The submission reports a high-priority billing issue involving duplicate charges and a refund request from a new customer. Due to the financial sensitivity and high priority, it requires immediate operator attention via SMS."
+        },
+        "reasoning": "The submission reports a high-priority billing issue involving duplicate charges and a refund request from a new customer. Due to the financial sensitivity and high priority, it requires immediate operator attention via SMS."
+      }
+    },
+    {
+      "submissionId": "fixture-05",
+      "classification": {
+        "category": "spam",
+        "confidence": 1,
+        "rationale": "The message uses classic lottery scam language promising money in exchange for bank details."
+      },
+      "proposedAction": {
+        "type": "mark_spam",
+        "payload": {},
+        "reasoning": "The submission is classified as a clear lottery scam with high confidence. It should be marked as spam with no reply needed."
+      }
+    }
+  ]
+}

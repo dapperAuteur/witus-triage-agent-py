@@ -274,8 +274,17 @@ Node packages.
   will query it.
 - A fail-soft answer is shown as an error and never counted as agreement.
 
-**No parity numbers exist yet.** It needs provider keys, and none were
-available when this port was built.
+**First result (2026-12-02 UTC, run 2026-12-01 Eastern):** on Gemini
+(`gemini-2.5-flash` on both sides, no fallback, no database), both agents gave
+the same category and the same action on all 5 fixtures, and all 5
+categories matched the fixture's expected category. The full table is in
+[`docs/parity/parity-output.md`](docs/parity/parity-output.md), and the raw
+outputs are beside it.
+
+Five cases is a smoke test, not an accuracy measure. Two runs on the free
+Gemini tier first failed on rate limits, so use `--delay 20` there. A
+Mistral run on the same day got a 429 on every call from the provider, so
+it produced no results.
 
 ## TypeScript to Python file map
 

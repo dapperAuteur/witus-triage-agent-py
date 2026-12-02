@@ -1,0 +1,94 @@
+{
+  "provider": "google",
+  "modelId": "gemini-2.5-flash",
+  "results": [
+    {
+      "submissionId": "fixture-01",
+      "classification": {
+        "category": "support_question",
+        "confidence": 1,
+        "rationale": "The user is asking how a feature works and how to perform an action within the app ('How do I reset my review streak?')."
+      },
+      "proposedAction": {
+        "type": "draft_for_human",
+        "payload": {
+          "draft": "Hi there! Welcome to FlashLearnAI! Currently, review streaks reset automatically if a daily study session is missed, and we do not have a manual reset or grace period setting available just yet. Our team is always looking at ways to improve the study experience, so I will share your feedback with them. Let us know if you have any other questions as you get started. The WitUS team",
+          "citations": [
+            "referenced customer tenure as new by welcoming them",
+            "acknowledged product status by keeping the tone helpful and direct"
+          ],
+          "tone": "friendly"
+        },
+        "reasoning": "The submission is a standard support question from a new customer about app functionality. Since it requires explaining app settings and policies, a human should review and send the drafted response."
+      }
+    },
+    {
+      "submissionId": "fixture-02",
+      "classification": {
+        "category": "bug_report",
+        "confidence": 1,
+        "rationale": "The sender describes an error message and a failure to save data across multiple browsers and devices, which clearly indicates a product malfunction."
+      },
+      "proposedAction": {
+        "type": "draft_for_human",
+        "payload": {
+          "draft": "Hi there! Thanks for letting us know about the preflight checklist saving issue on fly-witus. We are looking into this right now and our team will follow up as soon as we have an update. -The WitUS team",
+          "citations": [
+            "Customer tenure: new",
+            "Product status: green"
+          ],
+          "tone": "friendly"
+        },
+        "reasoning": "The submission is a high-priority bug report from a new customer detailing a critical failure to save data. A human should review and send a draft reply to properly address the technical issue."
+      }
+    },
+    {
+      "submissionId": "fixture-03",
+      "classification": {
+        "category": "feature_request",
+        "confidence": 1,
+        "rationale": "The sender explicitly suggests new functionality by asking if sharing household goals with a spouse is on the roadmap."
+      },
+      "proposedAction": {
+        "type": "file_in_kb",
+        "payload": {
+          "folder": "feature_request",
+          "suggestedTags": [
+            "feature_request",
+            "centenarianos"
+          ]
+        },
+        "reasoning": "This submission is a feature request for shared household goals with no reply needed. It should be recorded for product planning later."
+      }
+    },
+    {
+      "submissionId": "fixture-04",
+      "classification": {
+        "category": "billing_issue",
+        "confidence": 1,
+        "rationale": "The sender explicitly states they were charged twice for an annual plan and are requesting a refund for the duplicate charge."
+      },
+      "proposedAction": {
+        "type": "escalate_sms",
+        "payload": {
+          "message": "WitUS triage: billing_issue on work-witus needs attention.",
+          "reason": "The submission involves a billing problem with a high priority flag, which requires urgent human attention and SMS escalation per the policy."
+        },
+        "reasoning": "The submission involves a billing problem with a high priority flag, which requires urgent human attention and SMS escalation per the policy."
+      }
+    },
+    {
+      "submissionId": "fixture-05",
+      "classification": {
+        "category": "spam",
+        "confidence": 1,
+        "rationale": "The submission follows a classic lottery scam template claiming a large cash prize and asking for bank details via a suspicious link."
+      },
+      "proposedAction": {
+        "type": "mark_spam",
+        "payload": {},
+        "reasoning": "The submission is classified with high confidence as a lottery scam, making it clear spam that requires no reply."
+      }
+    }
+  ]
+}
