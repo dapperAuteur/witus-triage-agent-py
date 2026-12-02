@@ -45,12 +45,12 @@ src = ["src", "tests", "scripts"]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "PT"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["triage_agent"]
+known-first-party = ["triage_agent", "scripts", "tests"]
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "scripts"]
 plugins = ["pydantic.mypy"]
 mypy_path = "src"
 explicit_package_bases = true
