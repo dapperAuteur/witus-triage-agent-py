@@ -2,18 +2,29 @@
 
 The autouse fixture below:
 
-* clears every environment variable the agent reads, so a developer's shell
-  or ``.env`` cannot leak keys or database URLs into the suite;
-* replaces ``psycopg.connect`` and ``httpx.post`` with functions that record
-  the attempt and raise, so no test can reach a database or send a text by
-  accident. Tests that need to see those calls read ``guard.db_attempts`` and
-  ``guard.http_attempts``.
+* clears every environment variable the agent reads, and anything else
+  credential-shaped (``*API_KEY*``, ``*_SECRET``, ``*_TOKEN``,
+  ``*DATABASE_URL*``, ``LANGSMITH_*``, ...), so a developer's shell or
+  ``.env`` cannot leak keys or database URLs into the suite;
+* turns LangSmith tracing off;
+* replaces ``psycopg.connect``, ``httpx.post``, and ``httpx.Client.send``
+  (which every httpx-based provider SDK goes through) with functions that
+  record the attempt and raise, so no test can reach a database, a model, or
+  the SMS provider by accident. Tests that need to see those calls read
+  ``guard.db_attempts`` and ``guard.http_attempts``.
 
-The live Postgres test (``test_live_postgres.py``) opts out explicitly.
+The TypeScript suite got the same contract on 2026-12-04
+(``__tests__/setup.ts``), with ``TRIAGE_LIVE_TESTS=1`` as its opt-in. This
+repo's only live test is the local Postgres one, and it keeps its own
+opt-in: ``TRIAGE_TEST_DATABASE_URL`` plus the ``live_postgres`` marker
+(``test_live_postgres.py``), which skips the I/O blocks. No test here calls a
+model.
 """
 
 from __future__ import annotations
 
+import os
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -24,6 +35,15 @@ from tests.fakes import FakeStructuredChatModel, scripted_model
 from triage_agent import settings, with_fallback
 from triage_agent.env import KNOWN_VARS
 from triage_agent.schemas import Classification, Enrichment, RawSubmission
+
+# Anything credential-shaped is cleared too, whatever its exact name. Same
+# pattern as the TypeScript __tests__/setup.ts.
+CREDENTIAL_SHAPED = re.compile(
+    r"(API_KEY|_SECRET|SECRET_|_TOKEN|DATABASE_URL|PASSWORD|_DSN$|^LANGSMITH_|^LANGCHAIN_)"
+)
+# The live test's own switch. It is read at import time and only ever points
+# at a local throwaway database, so it is left alone.
+KEEP = {"TRIAGE_TEST_DATABASE_URL"}
 
 
 class BlockedIOError(RuntimeError):
@@ -41,6 +61,11 @@ def guard(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> It
     io = IOGuard()
     for name in (*KNOWN_VARS, "LANGSMITH_API_KEY", "VERCEL_ENV", "LANGGRAPH_STRICT_MSGPACK"):
         monkeypatch.delenv(name, raising=False)
+    for name in list(os.environ):
+        if name not in KEEP and CREDENTIAL_SHAPED.search(name):
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
     settings.invalidate_settings_cache()
 
     if request.node.get_closest_marker("live_postgres") is None:
@@ -58,9 +83,21 @@ def guard(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> It
         def blocked_cls_connect(cls: type, conninfo: str = "", *args: Any, **kwargs: Any) -> Any:
             return blocked_connect(conninfo)
 
+        def blocked_send(client: Any, request: httpx.Request, *args: Any, **kwargs: Any) -> Any:
+            # Host only, never the full URL (it may carry a token).
+            io.http_attempts.append(request.url.host)
+            raise BlockedIOError(f"httpx request to {request.url.host} is blocked in offline tests")
+
+        async def blocked_async_send(
+            client: Any, request: httpx.Request, *args: Any, **kwargs: Any
+        ) -> Any:
+            return blocked_send(client, request)
+
         monkeypatch.setattr(psycopg, "connect", blocked_connect)
         monkeypatch.setattr(psycopg.Connection, "connect", classmethod(blocked_cls_connect))
         monkeypatch.setattr(httpx, "post", blocked_post)
+        monkeypatch.setattr(httpx.Client, "send", blocked_send)
+        monkeypatch.setattr(httpx.AsyncClient, "send", blocked_async_send)
 
     yield io
     settings.invalidate_settings_cache()
