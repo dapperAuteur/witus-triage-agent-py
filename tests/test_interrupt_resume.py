@@ -23,6 +23,7 @@ from tests.conftest import IOGuard
 from tests.fakes import scripted_model
 from triage_agent.checkpointer import make_memory_checkpointer, make_serializer
 from triage_agent.graph import build_triage_graph
+from triage_agent.idempotency import action_idempotency_key
 from triage_agent.schemas import (
     Approval,
     Classification,
@@ -68,27 +69,34 @@ def test_pauses_at_human_approval_with_nothing_executed(
 
 
 @pytest.mark.parametrize(
-    ("action", "decision", "terminal"),
+    ("category", "action", "decision", "terminal"),
     [
-        ("file_in_kb", {"decision": "approved"}, "execute"),
-        ("escalate_sms", {"decision": "approved"}, "execute"),
+        ("support_question", "file_in_kb", {"decision": "approved"}, "execute"),
+        ("billing_issue", "escalate_sms", {"decision": "approved"}, "execute"),
         (
+            "spam",
             "mark_spam",
             {"decision": "rejected", "operatorNote": "Handling manually."},
             "log_rejection",
         ),
-        ("file_in_kb", {"decision": "edited", "editedPayload": {"folder": "ideas"}}, "execute"),
+        (
+            "feature_request",
+            "file_in_kb",
+            {"decision": "edited", "editedPayload": {"folder": "ideas"}},
+            "execute",
+        ),
     ],
 )
 def test_resume_on_a_rebuilt_graph(
     use_model: Any,
     raw: RawSubmission,
     guard: IOGuard,
+    category: str,
     action: str,
     decision: dict[str, Any],
     terminal: str,
 ) -> None:
-    fake = scripted_model(action=action)
+    fake = scripted_model(category=category, action=action)
     use_model(fake)
     saver = make_memory_checkpointer()
     cfg = config()
@@ -107,7 +115,16 @@ def test_resume_on_a_rebuilt_graph(
     assert approval.decided_at.endswith("Z")
     execution = final["execution"]
     assert isinstance(execution, Execution)
-    assert execution.result == "success"
+    if action == "escalate_sms":
+        # TRIAGE_EXECUTE is off: a text that was not sent is never a success
+        # (W5). The idempotency key comes from the thread id, which LangGraph
+        # hands the execute node in its config (W4).
+        assert execution.result == "failed"
+        assert execution.delivery == "dry_run"
+        thread_id = cfg["configurable"]["thread_id"]
+        assert execution.idempotency_key == action_idempotency_key(thread_id, "escalate_sms")
+    else:
+        assert execution.result == "success"
     # Nodes before the interrupt did not run again on resume.
     assert fake.titles_called() == ["classify_submission", "propose_action"]
     # Dry run: no database or SMS call was attempted on the way through.

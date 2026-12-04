@@ -13,8 +13,8 @@ Safety rails:
 * No API keys are passed to the subprocesses, ``TRIAGE_EXECUTE`` is never
   set, and ``STORAGE_DATABASE_URL`` (the variable the tools use) is left
   unset for the CLI runs. The only writes are LangGraph's own checkpoint
-  rows and the ``CREATE TABLE IF NOT EXISTS`` statements in
-  ``sql/local-schema.sql``.
+  rows, the CLI's ``triage_decision_claims`` table and rows (claims.py), and
+  the ``CREATE TABLE IF NOT EXISTS`` statements in ``sql/local-schema.sql``.
 """
 
 from __future__ import annotations
@@ -92,6 +92,7 @@ def test_pause_in_one_process_resume_in_another() -> None:
     assert "next: (finished)" in second.stdout
     assert '"result": "success"' in second.stdout
     assert '"operatorNote": "ok"' in second.stdout
+    assert '"decidedBy": "unknown: no session identity at decision time"' in second.stdout
 
     # A third process reads the finished thread back. (On a SQL_ASCII database
     # without client_encoding=utf8 this is where it went wrong: the resumed
@@ -101,6 +102,7 @@ def test_pause_in_one_process_resume_in_another() -> None:
     assert shown.returncode == 0, shown.stderr
     assert "next: (finished)" in shown.stdout
     assert '"decision": "approved"' in shown.stdout
+    assert "decision record:" in shown.stdout
 
     third = cli("resume", "--thread-id", thread_id, "--decision", "rejected")
     assert third.returncode == 1

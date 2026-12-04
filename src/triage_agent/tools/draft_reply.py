@@ -17,6 +17,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, ConfigDict, Field
 
 from triage_agent import with_fallback
+from triage_agent.fail_soft import DRAFT_FAILSOFT_CITATION_PREFIX
 from triage_agent.schemas import TriageCategory
 from triage_agent.structured import invoke_structured
 
@@ -84,17 +85,18 @@ def build_user_message(data: DraftReplyInput) -> str:
 def run_draft_reply(data: DraftReplyInput) -> DraftReplyOutput:
     """The tool implementation, typed, for direct calls and tests."""
     try:
-        model = with_fallback.build_chat_model_with_fallback("draft_reply", temperature=0.3)
+        model = with_fallback.build_structured_model_with_fallback(
+            "draft_reply", DraftReplyOutput, temperature=0.3
+        )
         return invoke_structured(
             model,
-            DraftReplyOutput,
             DraftReplyOutput,
             [("system", SYSTEM_PROMPT), ("human", build_user_message(data))],
         )
     except Exception as err:
         return DraftReplyOutput(
             draft=FAILSOFT_DRAFT,
-            citations=[f"draft_reply error: {err}"],
+            citations=[f"{DRAFT_FAILSOFT_CITATION_PREFIX} {err}"],
         )
 
 

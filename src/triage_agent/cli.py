@@ -4,7 +4,7 @@
     uv run triage run --fixture fixture-01
     uv run triage run --file my-submission.json
     uv run triage show --thread-id <id>
-    uv run triage resume --thread-id <id> --decision approved
+    uv run triage resume --thread-id <id> --decision approved --decided-by you@example.com
     uv run triage resume --thread-id <id> --decision rejected --note "Handling it myself."
     uv run triage resume --thread-id <id> --decision edited --edited-payload '{"folder": "ideas"}'
 
@@ -16,8 +16,13 @@ not in memory.
 
 In the TypeScript app this job belongs to ``lib/triage-runner.ts`` and the
 operator dashboard. That file also writes ``triage_runs`` and audit-log rows.
-This CLI does not, because those are database writes; the thread id is a
-fresh uuid instead of a ``triage_runs.id``.
+This CLI does not; the thread id is a fresh uuid instead of a
+``triage_runs.id``. It does port two of the runner's 2026-12-04 guardrails:
+
+* ``run`` reports a degraded run (an LLM node fell back to its fail-soft
+  default, ``fail_soft.py``) instead of presenting it as healthy (W2).
+* ``resume`` claims the thread before it resumes, so only one decision ever
+  runs, and records who decided (``claims.py``; W4 and the approver record).
 
 Standard output carries the results. Logs (including dry-run notices) go to
 standard error.
@@ -36,14 +41,20 @@ from typing import Any
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 
+from triage_agent._compat import now_iso
+from triage_agent.claims import Claim, ClaimStore, resolve_decider
 from triage_agent.env import execute_enabled, load_dotenv_file
+from triage_agent.fail_soft import FailSoftNode, failed_soft_nodes
 from triage_agent.fixtures import (
     find_fixture,
     fixture_to_raw_submission,
     load_fixtures,
     raw_submission_from_json,
 )
+from triage_agent.idempotency import action_idempotency_key
 from triage_agent.schemas import ApprovalDecisionInput, RawSubmission, WireModel
+
+logger = logging.getLogger("triage")
 
 
 def _print_json(value: Any) -> None:
@@ -100,9 +111,13 @@ def cmd_run(args: argparse.Namespace) -> int:
             close_checkpointer()
 
     interrupts = [i.value for task in snapshot.tasks for i in task.interrupts]
+    degraded = degraded_nodes(snapshot.values)
+    if degraded:
+        logger.error("[triage] run degraded run=%s nodes=%s", thread_id, ",".join(degraded))
     print(f"thread_id: {thread_id}")
     print(f"submission: {raw.submission_id} ({raw.product_slug})")
     print(f"paused at: {', '.join(snapshot.next) or '(not paused)'}")
+    print(_degraded_line(degraded))
     kind = "memory (this pause dies with the process)" if args.memory else "postgres"
     print(f"checkpointer: {kind}")
     print(_gate_line())
@@ -116,12 +131,36 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def degraded_nodes(values: dict[str, Any]) -> list[FailSoftNode]:
+    """LLM nodes that fell back to their fail-soft default in this thread."""
+    return failed_soft_nodes(values.get("classification"), values.get("proposed_action"))
+
+
+def _degraded_line(degraded: list[FailSoftNode]) -> str:
+    # The TypeScript runner skips its heartbeat and writes a `degraded` audit
+    # row here; this port has neither, so it says so on the screen.
+    if not degraded:
+        return "degraded: no"
+    return (
+        f"degraded: yes ({', '.join(degraded)} fell back to a fail-soft default; "
+        "this is not the agent's own answer)"
+    )
+
+
+def _postgres_claim_store() -> ClaimStore:
+    from triage_agent.checkpointer import get_checkpointer_pool
+    from triage_agent.claims import PostgresClaimStore
+
+    return PostgresClaimStore(get_checkpointer_pool())
+
+
 def cmd_show(args: argparse.Namespace) -> int:
     from triage_agent.checkpointer import close_checkpointer
     from triage_agent.graph import get_compiled_triage_graph
 
     try:
         snapshot = get_compiled_triage_graph().get_state(_config(args.thread_id))
+        claim = _postgres_claim_store().get(args.thread_id) if snapshot.values else None
     finally:
         close_checkpointer()
     if not snapshot.values:
@@ -129,6 +168,16 @@ def cmd_show(args: argparse.Namespace) -> int:
         return 1
     print(f"thread_id: {args.thread_id}")
     print(f"next: {', '.join(snapshot.next) or '(finished)'}")
+    print(_degraded_line(degraded_nodes(snapshot.values)))
+    print("decision record:")
+    _print_json(claim.to_wire() if claim is not None else None)
+    if claim is not None and snapshot.values.get("execution") is None:
+        # Same case as the TypeScript dashboard's "Approved, but not finished".
+        print(
+            f"warning: decided ({claim.decision}) but no result was recorded, so the action "
+            "may or may not have happened. It cannot be decided again, so nothing runs "
+            "twice. Check by hand."
+        )
     _print_json({key: _wire(value) for key, value in snapshot.values.items()})
     return 0
 
@@ -150,30 +199,74 @@ def _decision_from_args(args: argparse.Namespace) -> dict[str, Any]:
     return decision
 
 
+class DecisionRefused(RuntimeError):
+    """The thread cannot be decided: no checkpoint, not paused, or already claimed."""
+
+
+def decide(
+    graph: Any,
+    store: ClaimStore,
+    thread_id: str,
+    decision: dict[str, Any],
+    decided_by: str | None,
+) -> tuple[Any, Claim]:
+    """Claim the thread, then resume it with ``decision``. Port of ``resumeRun``.
+
+    ``graph`` is a compiled triage graph. Returns the final state snapshot
+    and the claim. Raises ``DecisionRefused`` without resuming anything when
+    the thread cannot be decided.
+    """
+    config = _config(thread_id)
+    snapshot = graph.get_state(config)
+    if not snapshot.values:
+        raise DecisionRefused(f"No checkpoint for thread {thread_id!r}.")
+    # Same gate as resumeRun in the TypeScript app: only a thread that is
+    # still waiting at the approval step can be decided.
+    if "human_approval" not in snapshot.next:
+        shown = ", ".join(snapshot.next) or "finished"
+        raise DecisionRefused(
+            f"Thread {thread_id!r} is not waiting for approval (next: {shown}). "
+            "It cannot be decided again."
+        )
+
+    # Atomic claim (W4). The check above is a read; two decisions can both
+    # pass it. The claim lets exactly one go on, before anything runs. A
+    # thread that dies mid-execute keeps its claim, so it cannot be decided
+    # again and text twice.
+    proposed = snapshot.values.get("proposed_action")
+    action = proposed.type if proposed is not None else "no_action"
+    rejecting = decision["decision"] == "rejected"
+    claim = Claim(
+        thread_id=thread_id,
+        decision=decision["decision"],
+        decided_by=resolve_decider(decided_by),
+        action=action,
+        idempotency_key=None if rejecting else action_idempotency_key(thread_id, action),
+        claimed_at=now_iso(),
+    )
+    if not store.claim(claim):
+        raise DecisionRefused(
+            f"Thread {thread_id!r} was already decided by another request; "
+            "it cannot be decided again."
+        )
+
+    graph.invoke(Command(resume=decision), config)
+    return graph.get_state(config), claim
+
+
 def cmd_resume(args: argparse.Namespace) -> int:
     from triage_agent.checkpointer import close_checkpointer
     from triage_agent.graph import get_compiled_triage_graph
 
     decision = _decision_from_args(args)
-    config = _config(args.thread_id)
     try:
         graph = get_compiled_triage_graph()
-        snapshot = graph.get_state(config)
-        if not snapshot.values:
-            print(f"No checkpoint for thread {args.thread_id!r}.", file=sys.stderr)
-            return 1
-        # Same gate as resumeRun in the TypeScript app: only a thread that is
-        # still waiting at the approval step can be decided.
-        if "human_approval" not in snapshot.next:
-            shown = ", ".join(snapshot.next) or "finished"
-            print(
-                f"Thread {args.thread_id!r} is not waiting for approval (next: {shown}). "
-                "It cannot be decided again.",
-                file=sys.stderr,
-            )
-            return 1
-        graph.invoke(Command(resume=decision), config)
-        final = graph.get_state(config)
+        final, claim = decide(
+            graph, _postgres_claim_store(), args.thread_id, decision, args.decided_by
+        )
+    except DecisionRefused as err:
+        print(str(err), file=sys.stderr)
+        return 1
     finally:
         close_checkpointer()
 
@@ -186,6 +279,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
     _print_json(
         {
             "proposedActionType": proposed.type if proposed is not None else None,
+            "decidedBy": claim.decided_by,
             "approval": _wire(values.get("approval")),
             "execution": _wire(values.get("execution")),
         }
@@ -222,6 +316,13 @@ def build_parser() -> argparse.ArgumentParser:
     resume.add_argument("--decision", required=True, choices=["approved", "rejected", "edited"])
     resume.add_argument("--edited-payload", help="JSON object that replaces the proposal payload.")
     resume.add_argument("--note", help="Operator note.")
+    resume.add_argument(
+        "--decided-by",
+        help=(
+            "Who is deciding (for example an email). Recorded with the claim. "
+            "Without it the record says the identity is unknown."
+        ),
+    )
     resume.set_defaults(func=cmd_resume)
     return parser
 

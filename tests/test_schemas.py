@@ -76,7 +76,17 @@ def test_enums_match_typescript() -> None:
         (ProposedAction, ["type", "payload", "reasoning"]),
         (Approval, ["decision", "editedPayload", "operatorNote", "decidedAt"]),
         (ApprovalDecisionInput, ["decision", "editedPayload", "operatorNote"]),
-        (Execution, ["executedAt", "result", "errorMessage"]),
+        (
+            Execution,
+            [
+                "executedAt",
+                "result",
+                "errorMessage",
+                "delivery",
+                "providerMessageId",
+                "idempotencyKey",
+            ],
+        ),
     ],
 )
 def test_state_models_use_typescript_field_names_on_the_wire(
@@ -94,7 +104,7 @@ def test_state_models_use_typescript_field_names_on_the_wire(
         ),
         (GetProductStatusInput, ["productSlug"]),
         (TagAndFileInput, ["submissionId", "tags", "folder"]),
-        (EscalateSmsInput, ["message", "reason"]),
+        (EscalateSmsInput, ["message", "reason", "idempotencyKey"]),
         (
             DraftReplyInput,
             ["submissionBody", "productSlug", "category", "context", "tone"],
@@ -207,7 +217,15 @@ def test_search_limit_bounds_and_default() -> None:
 
 def test_escalate_message_must_not_be_empty() -> None:
     with pytest.raises(ValidationError):
-        EscalateSmsInput(message="", reason="r")
+        EscalateSmsInput(message="", reason="r", idempotencyKey="abc123")
+
+
+@pytest.mark.parametrize("key", ["", "not-alpha-numeric!", "a" * 65, "has space"])
+def test_escalate_idempotency_key_is_alphanumeric_1_to_64(key: str) -> None:
+    # Same rule as the Zod regex /^[A-Za-z0-9]{1,64}$/ in escalateSms.ts.
+    with pytest.raises(ValidationError):
+        EscalateSmsInput(message="m", reason="r", idempotencyKey=key)
+    assert EscalateSmsInput(message="m", reason="r", idempotencyKey="A1" * 32).idempotencyKey
 
 
 def test_draft_reply_tone_default_and_enum() -> None:

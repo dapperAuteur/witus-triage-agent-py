@@ -1,28 +1,34 @@
-"""Build a chat model for a node, with a provider-fallback chain.
+"""Build a structured-output model for a node, with a provider-fallback chain.
 
 Port of ``agent/with-fallback.ts``. When ``TRIAGE_FALLBACK_PROVIDERS`` is set
 (comma-separated provider names, e.g. ``openrouter,anthropic``), the primary
-model is wrapped with LangChain's ``with_fallbacks([...])``. If the primary
-raises (rate limit, 5xx, quota), each fallback is tried in order.
+model gets a fallback chain: if it raises (rate limit, 5xx, quota,
+unparseable output), each fallback is tried in order.
 
-One behavior differs from the TypeScript agent, and it is a fix, not a
-choice made here. In LangChain JS, ``withFallbacks()`` returns a Runnable with
-no ``withStructuredOutput`` method, so with the env var set every classify
-and propose call throws and fail-softs (the SDK port found and reported this
-on 2026-08-05). In LangChain Python, ``RunnableWithFallbacks`` forwards
-``with_structured_output`` to the primary and to every fallback, so the same
-code shape works. ``tests/test_model.py`` proves it with fake models.
+Order matters, and it now matches the TypeScript agent (guardrail gap W2,
+fixed there on 2026-12-04). Structured output is applied to the primary and
+to every fallback first, and then the structured runnables are chained. In
+LangChain JS the old order (chain first, then ``withStructuredOutput``)
+failed on every call, because ``RunnableWithFallbacks`` there has no
+``withStructuredOutput``. In LangChain Python the old order happened to
+work, since ``RunnableWithFallbacks`` forwards ``with_structured_output``,
+but this port follows the TypeScript shape so both read the same.
+``tests/test_model.py`` checks it with fake models.
 
-Every node calls ``with_fallback.build_chat_model_with_fallback`` through this
-module (not a copied name), so tests can swap the model in one place.
+Every node calls ``with_fallback.build_structured_model_with_fallback``
+through this module, and that function calls ``build_chat_model`` through
+this module too, so tests can swap the model in one place.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import cast
+from typing import Any, cast
 
+from langchain_core.language_models import LanguageModelInput
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.runnables import Runnable
+from pydantic import BaseModel
 
 from triage_agent.env import optional_env
 from triage_agent.model import build_chat_model
@@ -53,25 +59,33 @@ def parse_fallback_providers(raw: str | None) -> list[TriageLlmProvider]:
     return out
 
 
-def build_chat_model_with_fallback(
+def build_structured_model_with_fallback(
     node: TriageNode,
+    llm_schema: type[BaseModel],
     *,
     temperature: float | None = None,
     max_tokens: int | None = None,
-) -> BaseChatModel:
-    """The model for ``node``, wrapped in a fallback chain when one is configured.
+) -> Runnable[LanguageModelInput, Any]:
+    """The structured-output runnable for ``node``.
 
-    With no chain configured this returns the bare primary unchanged. With a
-    chain it returns a ``RunnableWithFallbacks``, cast to ``BaseChatModel``
-    the same way the TypeScript code casts it, because callers only use
-    ``with_structured_output`` (which the wrapper forwards).
+    ``llm_schema`` is the schema the model sees; its title is the function
+    name (see ``structured.py``). With no chain configured this is
+    ``primary.with_structured_output(llm_schema)``. With a chain, each
+    provider's model gets ``with_structured_output`` first and the results
+    are chained, so the output stays parsed whichever provider answers.
     """
-    primary = build_chat_model(node, temperature=temperature, max_tokens=max_tokens)
+
+    def structured(model: BaseChatModel) -> Runnable[LanguageModelInput, Any]:
+        return model.with_structured_output(llm_schema)
+
+    primary = structured(build_chat_model(node, temperature=temperature, max_tokens=max_tokens))
     chain = parse_fallback_providers(optional_env("TRIAGE_FALLBACK_PROVIDERS"))
     if not chain:
         return primary
     fallbacks = [
-        build_chat_model(node, provider=p, temperature=temperature, max_tokens=max_tokens)
+        structured(
+            build_chat_model(node, provider=p, temperature=temperature, max_tokens=max_tokens)
+        )
         for p in chain
     ]
-    return cast(BaseChatModel, primary.with_fallbacks(fallbacks))
+    return primary.with_fallbacks(fallbacks)

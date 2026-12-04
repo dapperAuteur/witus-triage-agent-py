@@ -19,6 +19,7 @@ from triage_agent.tools.escalate_sms import EscalateSmsInput, escalate_sms, run_
 from triage_agent.tools.tag_and_file import TagAndFileInput, run_tag_and_file, tag_and_file
 
 UUID = "3f2b8c1e-0d4a-4c3b-9a7e-1f2e3d4c5b6a"
+KEY = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 FAKE_DB = "postgresql://nobody@db.invalid:5432/never"
 
 
@@ -67,11 +68,15 @@ def test_escalate_sms_is_dry_run_without_gate(
 ) -> None:
     calls: list[Any] = []
     monkeypatch.setattr(sms, "send_sms", lambda *a, **k: calls.append((a, k)))
-    result = run_escalate_sms(EscalateSmsInput(message="urgent", reason="test"))
-    assert result.success is True
+    result = run_escalate_sms(EscalateSmsInput(message="urgent", reason="test", idempotencyKey=KEY))
+    # A dry run is not a send, so it is not a success (W5).
+    assert result.success is False
+    assert result.status == "dry_run"
     assert result.dryRun is True
-    assert escalate_sms.invoke({"message": "m", "reason": "r"}) == {
-        "success": True,
+    assert escalate_sms.invoke({"message": "m", "reason": "r", "idempotencyKey": KEY}) == {
+        "success": False,
+        "status": "dry_run",
+        "detail": "triage-execute-off",
         "dryRun": True,
     }
     assert calls == []
@@ -109,22 +114,24 @@ def test_with_gate_escalate_reaches_the_sms_api(
     monkeypatch: pytest.MonkeyPatch, guard: IOGuard
 ) -> None:
     monkeypatch.setenv("TRIAGE_EXECUTE", "true")
-    result = run_escalate_sms(EscalateSmsInput(message="urgent", reason="test"))
+    result = run_escalate_sms(EscalateSmsInput(message="urgent", reason="test", idempotencyKey=KEY))
     # The guard blocked the HTTP call; send_sms turns that into a failure.
     assert result.success is False
+    assert result.status == "failed"
+    assert result.detail == "mta-fetch-BlockedIOError"
     assert result.dryRun is False
     assert guard.http_attempts == [sms.MTA_ENDPOINT]
 
 
-def test_sms_without_credentials_logs_instead_of_sending(guard: IOGuard) -> None:
-    assert sms.send_sms("hello") == sms.SmsResult(ok=True, detail="dev-log")
+def test_sms_without_credentials_is_a_dry_run_not_a_success(guard: IOGuard) -> None:
+    assert sms.send_sms("hello") == sms.SmsResult(ok=False, status="dry_run", detail="dry-run")
     assert guard.http_attempts == []
 
 
 def test_sms_refuses_in_production_without_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VERCEL_ENV", "production")
     assert sms.send_sms("hello") == sms.SmsResult(
-        ok=False, detail="mta creds missing in production"
+        ok=False, status="failed", detail="mta creds missing in production"
     )
 
 

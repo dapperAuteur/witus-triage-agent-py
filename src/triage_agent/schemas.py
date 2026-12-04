@@ -85,6 +85,19 @@ TriageCategory = Literal[
     "other",
 ]
 
+# The only categories that may text the operator (`escalate_sms`). A text is
+# the one action that reaches a phone, so the model does not get to choose it
+# for anything else, however the submission is worded: any other category's
+# `escalate_sms` proposal becomes a draft for a person (nodes/propose.py), and
+# `execute` refuses one that slips through. Guardrail gap W3 in the
+# TypeScript agent's task 21.
+SMS_ESCALATION_CATEGORIES: tuple[TriageCategory, ...] = ("billing_issue", "abuse")
+
+
+def sms_escalation_allowed(category: str | None) -> bool:
+    """True when ``category`` may use ``escalate_sms``."""
+    return category in SMS_ESCALATION_CATEGORIES
+
 
 # No class docstrings on models that are sent to an LLM as a structured-output
 # schema: pydantic turns a docstring into the schema's "description", and the
@@ -194,10 +207,21 @@ class Approval(ApprovalDecisionInput):
 # --------------------------------------------------------------------------
 
 
+SmsDelivery = Literal["sent", "duplicate", "dry_run"]
+
+
 class Execution(WireModel):
     executed_at: str
     result: Literal["success", "failed"]
     error_message: str | None = None
+    # For `escalate_sms` only: what the SMS provider said. `sent` carries the
+    # provider's message id; `duplicate` means an earlier attempt with the same
+    # idempotency key already sent it; `dry_run` means nothing was sent and the
+    # result is `failed`, never `success`.
+    delivery: SmsDelivery | None = None
+    provider_message_id: str | None = None
+    # Per run and action (idempotency.py); sent as X-Request-Id.
+    idempotency_key: str | None = None
 
 
 # Every class that can sit in graph state. The checkpointer's serializer
