@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from tests.fakes import scripted_model
+from tests.fakes import FakeStructuredChatModel, scripted_model
 from triage_agent import cli
 
 
@@ -33,10 +33,30 @@ def test_run_memory_pauses_and_prints_request(
     out = capsys.readouterr().out
     assert "thread_id: t-1" in out
     assert "paused at: human_approval" in out
+    assert "degraded: no" in out
     assert "TRIAGE_EXECUTE is off" in out
     request = json.loads(out[out.index("{") :])
     assert request["proposedAction"]["type"] == "mark_spam"
     assert request["classification"]["category"] == "spam"
+
+
+def test_run_reports_a_degraded_run(
+    use_model: Any, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Guardrail gap W2: a fail-soft run reaches the queue but is not healthy."""
+    use_model(
+        FakeStructuredChatModel(
+            answers={
+                "classify_submission": RuntimeError("429 quota"),
+                "propose_action": RuntimeError("429 quota"),
+            }
+        )
+    )
+    assert cli.main(["run", "--fixture", "fixture-05", "--memory", "--thread-id", "t-2"]) == 0
+    out = capsys.readouterr().out
+    assert "paused at: human_approval" in out
+    assert "degraded: yes (classify, propose fell back to a fail-soft default" in out
+    assert "[triage] run degraded run=t-2 nodes=classify,propose" in caplog.text
 
 
 def test_run_from_json_file(

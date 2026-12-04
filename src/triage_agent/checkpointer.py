@@ -100,6 +100,14 @@ def get_checkpointer() -> PostgresSaver:
     return _cache.saver
 
 
+def get_checkpointer_pool() -> ConnectionPool[Any]:
+    """The checkpointer's connection pool (claims.py shares it)."""
+    get_checkpointer()
+    if _cache.pool is None:  # pragma: no cover - get_checkpointer always sets it
+        raise RuntimeError("checkpointer pool was not created")
+    return _cache.pool
+
+
 def close_checkpointer() -> None:
     """Close the checkpointer's pool. Call before the process exits."""
     if _cache.pool is not None:
