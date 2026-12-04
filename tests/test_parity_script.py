@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from scripts import parity
+from triage_agent.fail_soft import CLASSIFY_FAILSOFT_PREFIX, PROPOSE_FAILSOFT_PREFIX
 from triage_agent.fixtures import load_fixtures
-from triage_agent.nodes.classify import CLASSIFY_FAILSOFT_PREFIX
 
 
 def test_no_provider_exits_2_and_writes_nothing(
@@ -73,7 +73,7 @@ def test_fail_soft_rows_are_errors() -> None:
         "classification": {"category": "spam", "rationale": "Bulk scam."},
         "proposedAction": {
             "type": "no_action",
-            "reasoning": f"{parity.PROPOSE_FAILSOFT_PREFIX} timeout",
+            "reasoning": f"{PROPOSE_FAILSOFT_PREFIX} timeout",
         },
     }
     real = {

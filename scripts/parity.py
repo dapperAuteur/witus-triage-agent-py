@@ -48,11 +48,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from triage_agent.fail_soft import CLASSIFY_FAILSOFT_PREFIX, PROPOSE_FAILSOFT_PREFIX
+
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_TS_REPO = REPO.parent / "witus-triage-agent"
 DEFAULT_OUT_DIR = REPO / "docs" / "parity"
 PARITY_COUNT = 5
-PROPOSE_FAILSOFT_PREFIX = "Proposal failed; defaulted to no_action."
 
 
 class ParitySetupError(RuntimeError):
@@ -310,7 +311,6 @@ def main(argv: list[str] | None = None) -> int:
         load_dotenv_file(REPO / ".env")
 
     from triage_agent.fixtures import fixture_to_raw_submission, load_fixtures
-    from triage_agent.nodes.classify import CLASSIFY_FAILSOFT_PREFIX
 
     try:
         provider = check_python_side(args.provider or os.environ.get("TRIAGE_LLM_PROVIDER"))

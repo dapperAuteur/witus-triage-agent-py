@@ -14,14 +14,14 @@ from __future__ import annotations
 from pydantic import ConfigDict
 
 from triage_agent import with_fallback
+from triage_agent.fail_soft import CLASSIFY_FAILSOFT_PREFIX as CLASSIFY_FAILSOFT_PREFIX
 from triage_agent.schemas import Classification, RawSubmission
 from triage_agent.state import TriageState, TriageStateUpdate
 from triage_agent.structured import invoke_structured
 
-# Prefix the fail-soft path writes into `rationale`. The parity script uses it
-# to tell an infrastructure failure from a real classification. No trailing
-# space; the f-string adds the space before the error message.
-CLASSIFY_FAILSOFT_PREFIX = 'Classification failed; defaulted to "other".'
+# CLASSIFY_FAILSOFT_PREFIX now lives in `fail_soft` (its single source of
+# truth). It stays importable from here, as the TypeScript classify.ts
+# re-exports it from `../fail-soft`, so older imports keep working.
 
 
 class ClassifySubmissionOutput(Classification):
@@ -68,10 +68,11 @@ def build_user_message(raw: RawSubmission) -> str:
 def classify(state: TriageState) -> TriageStateUpdate:
     raw = state["raw_submission"]
     try:
-        model = with_fallback.build_chat_model_with_fallback("classify", temperature=0)
+        model = with_fallback.build_structured_model_with_fallback(
+            "classify", ClassifySubmissionOutput, temperature=0
+        )
         classification = invoke_structured(
             model,
-            ClassifySubmissionOutput,
             Classification,
             [("system", SYSTEM_PROMPT), ("human", build_user_message(raw))],
         )

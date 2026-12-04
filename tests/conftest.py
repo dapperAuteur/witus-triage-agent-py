@@ -68,13 +68,17 @@ def guard(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> It
 
 @pytest.fixture
 def use_model(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Route every node's model through a fake. Returns a setter."""
+    """Route every node's model through a fake. Returns a setter.
+
+    It replaces the model factory that ``build_structured_model_with_fallback``
+    calls, so the real structured-output and fallback wiring still runs.
+    """
 
     def install(model: FakeStructuredChatModel | None = None) -> FakeStructuredChatModel:
         fake = model or scripted_model()
         monkeypatch.setattr(
             with_fallback,
-            "build_chat_model_with_fallback",
+            "build_chat_model",
             lambda node, **kwargs: fake,
         )
         return fake

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from langchain_core.runnables import RunnableConfig
 
 from tests.conftest import IOGuard
 from tests.fakes import FakeStructuredChatModel, classification_answer, scripted_model
@@ -22,6 +23,7 @@ from triage_agent.schemas import (
     ProductStatus,
     ProposedAction,
     RawSubmission,
+    TriageCategory,
 )
 from triage_agent.state import TriageState
 from triage_agent.tools import get_product_status as gps_module
@@ -229,7 +231,7 @@ def test_propose_draft_failure_is_a_placeholder_not_a_crash(
         (
             "escalate_sms",
             {
-                "message": "WitUS triage: support_question on flashlearnai needs attention.",
+                "message": "WitUS triage: billing_issue on flashlearnai needs attention.",
                 "reason": "Scripted reasoning.",
             },
         ),
@@ -250,6 +252,9 @@ def test_propose_payloads_are_built_in_code(
     payload: dict[str, Any],
 ) -> None:
     fake: FakeStructuredChatModel = use_model(scripted_model(action=action))
+    if action == "escalate_sms":
+        # Only billing_issue and abuse may text the operator (W3).
+        classification = classification.model_copy(update={"category": "billing_issue"})
     proposed = propose(base_state(raw, classification, enrichment))["proposed_action"]
     assert proposed is not None
     assert proposed.type == action
@@ -292,16 +297,25 @@ def test_propose_fail_soft(
 
 
 def exec_state(
-    raw: RawSubmission, action: ProposedAction | None, approval: Approval | None
+    raw: RawSubmission,
+    action: ProposedAction | None,
+    approval: Approval | None,
+    category: TriageCategory = "billing_issue",
 ) -> TriageState:
-    return {"raw_submission": raw, "proposed_action": action, "approval": approval}
+    return {
+        "raw_submission": raw,
+        "classification": Classification(category=category, confidence=0.9, rationale="r"),
+        "proposed_action": action,
+        "approval": approval,
+    }
 
 
 APPROVED = Approval(decision="approved", decided_at="t")
+RUN_CONFIG: RunnableConfig = {"configurable": {"thread_id": "run-1"}}
 
 
 def test_execute_without_proposal_fails(raw: RawSubmission) -> None:
-    execution = execute(exec_state(raw, None, APPROVED))["execution"]
+    execution = execute(exec_state(raw, None, APPROVED), RUN_CONFIG)["execution"]
     assert execution is not None
     assert execution.result == "failed"
     assert execution.error_message == "No proposed action to execute."
@@ -310,7 +324,6 @@ def test_execute_without_proposal_fails(raw: RawSubmission) -> None:
 @pytest.mark.parametrize(
     "action",
     [
-        ProposedAction(type="escalate_sms", payload={"message": "m", "reason": "r"}, reasoning="x"),
         ProposedAction(
             type="file_in_kb", payload={"folder": "f", "suggestedTags": ["a"]}, reasoning="x"
         ),
@@ -324,10 +337,22 @@ def test_execute_without_proposal_fails(raw: RawSubmission) -> None:
 def test_execute_succeeds_as_dry_run(
     raw: RawSubmission, action: ProposedAction, guard: IOGuard
 ) -> None:
-    execution = execute(exec_state(raw, action, APPROVED))["execution"]
+    execution = execute(exec_state(raw, action, APPROVED), RUN_CONFIG)["execution"]
     assert execution is not None
     assert execution.result == "success", execution.error_message
     assert guard.db_attempts == []
+    assert guard.http_attempts == []
+
+
+def test_execute_escalate_sms_dry_run_is_not_a_success(raw: RawSubmission, guard: IOGuard) -> None:
+    action = ProposedAction(
+        type="escalate_sms", payload={"message": "m", "reason": "r"}, reasoning="x"
+    )
+    execution = execute(exec_state(raw, action, APPROVED), RUN_CONFIG)["execution"]
+    assert execution is not None
+    assert execution.result == "failed"
+    assert execution.delivery == "dry_run"
+    assert execution.error_message == 'Dry run: no text was sent (TRIAGE_EXECUTE is not "true").'
     assert guard.http_attempts == []
 
 
@@ -349,13 +374,13 @@ def test_execute_uses_edited_payload(monkeypatch: pytest.MonkeyPatch, raw: RawSu
         edited_payload={"folder": "ideas", "suggestedTags": [1, True]},
         decided_at="t",
     )
-    execute(exec_state(raw, action, edited))
+    execute(exec_state(raw, action, edited), RUN_CONFIG)
     assert seen[-1].folder == "ideas"
     assert seen[-1].tags == ["1", "true"]  # String(x) for non-strings, as in TypeScript
 
     # An edited payload of {} still replaces the original (JS: {} is truthy).
     empty_edit = Approval(decision="edited", edited_payload={}, decided_at="t")
-    execute(exec_state(raw, action, empty_edit))
+    execute(exec_state(raw, action, empty_edit), RUN_CONFIG)
     assert seen[-1].folder == "uncategorized"
     assert seen[-1].tags == []
 
@@ -363,7 +388,7 @@ def test_execute_uses_edited_payload(monkeypatch: pytest.MonkeyPatch, raw: RawSu
     approved_with_payload = Approval(
         decision="approved", edited_payload={"folder": "ignored"}, decided_at="t"
     )
-    execute(exec_state(raw, action, approved_with_payload))
+    execute(exec_state(raw, action, approved_with_payload), RUN_CONFIG)
     assert seen[-1].folder == "orig"
 
 
@@ -375,10 +400,12 @@ def test_execute_escalation_failure_is_recorded(
     monkeypatch.setattr(
         esc,
         "run_escalate_sms",
-        lambda data: esc.EscalateSmsResult(success=False, messageId="mta-500", dryRun=False),
+        lambda data: esc.EscalateSmsResult(
+            success=False, status="failed", detail="mta-500", dryRun=False
+        ),
     )
     action = ProposedAction(type="escalate_sms", payload={}, reasoning="why")
-    execution = execute(exec_state(raw, action, APPROVED))["execution"]
+    execution = execute(exec_state(raw, action, APPROVED), RUN_CONFIG)["execution"]
     assert execution is not None
     assert execution.result == "failed"
     assert execution.error_message == "SMS escalation failed (mta-500)"

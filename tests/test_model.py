@@ -14,8 +14,8 @@ from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
 
 from tests.fakes import FakeStructuredChatModel, classification_answer
-from triage_agent import model as model_module
 from triage_agent import with_fallback
+from triage_agent.fail_soft import failed_soft_nodes
 from triage_agent.model import (
     OPENAI_COMPATIBLE_BASE_URLS,
     ProviderConfigError,
@@ -28,8 +28,8 @@ from triage_agent.model_config import (
     TRIAGE_PROVIDERS,
     TriageLlmProvider,
 )
-from triage_agent.nodes.classify import ClassifySubmissionOutput
-from triage_agent.schemas import Classification
+from triage_agent.nodes.classify import ClassifySubmissionOutput, classify
+from triage_agent.schemas import Classification, RawSubmission
 from triage_agent.structured import invoke_structured
 
 EXPECTED_CLASS: dict[str, type[BaseChatModel]] = {
@@ -149,28 +149,24 @@ def test_parse_fallback_providers(caplog: pytest.LogCaptureFixture) -> None:
     assert any("bogus" in r.getMessage() for r in caplog.records)
 
 
-def test_no_chain_returns_the_bare_primary(monkeypatch: pytest.MonkeyPatch) -> None:
-    primary = FakeStructuredChatModel(label="primary")
-    monkeypatch.setattr(model_module, "build_chat_model", lambda node, **kw: primary)
-    monkeypatch.setattr(with_fallback, "build_chat_model", lambda node, **kw: primary)
-    assert with_fallback.build_chat_model_with_fallback("classify") is primary
-
-
-def test_fallback_chain_wraps_and_forwards_structured_output(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The bug the SDK port found in LangChain JS does not happen in Python.
-
-    With TRIAGE_FALLBACK_PROVIDERS set, the primary fails and the fallback
-    answers the structured-output call.
-    """
-    built: list[tuple[str, str | None]] = []
+def test_no_chain_is_the_structured_primary(monkeypatch: pytest.MonkeyPatch) -> None:
     primary = FakeStructuredChatModel(
-        label="primary", answers={"classify_submission": RuntimeError("429 quota")}
+        label="primary", answers={"classify_submission": classification_answer("bug_report")}
     )
-    backup = FakeStructuredChatModel(
-        label="backup", answers={"classify_submission": classification_answer("bug_report")}
-    )
+    monkeypatch.setattr(with_fallback, "build_chat_model", lambda node, **kw: primary)
+    model = with_fallback.build_structured_model_with_fallback("classify", ClassifySubmissionOutput)
+    assert not isinstance(model, RunnableWithFallbacks)
+    result = invoke_structured(model, Classification, [("human", "hello")])
+    assert result.category == "bug_report"
+    assert primary.titles_called() == ["classify_submission"]
+
+
+def two_providers(
+    monkeypatch: pytest.MonkeyPatch,
+    primary: FakeStructuredChatModel,
+    backup: FakeStructuredChatModel,
+) -> list[tuple[str, str | None]]:
+    built: list[tuple[str, str | None]] = []
 
     def fake_build(node: str, *, provider: str | None = None, **kw: Any) -> BaseChatModel:
         built.append((node, provider))
@@ -178,17 +174,70 @@ def test_fallback_chain_wraps_and_forwards_structured_output(
 
     monkeypatch.setattr(with_fallback, "build_chat_model", fake_build)
     monkeypatch.setenv("TRIAGE_FALLBACK_PROVIDERS", "anthropic")
+    return built
 
-    model = with_fallback.build_chat_model_with_fallback("classify", temperature=0)
+
+@pytest.mark.parametrize(
+    "primary_answer",
+    [RuntimeError("429 quota"), {"category": "not a category"}],
+    ids=["primary raises", "primary output does not parse"],
+)
+def test_fallback_chain_keeps_structured_output(
+    monkeypatch: pytest.MonkeyPatch, primary_answer: Any
+) -> None:
+    """Guardrail gap W2: structured output first, then the chain.
+
+    The primary fails (an error, or output that does not fit the schema) and
+    the fallback's parsed answer comes back.
+    """
+    primary = FakeStructuredChatModel(
+        label="primary", answers={"classify_submission": primary_answer}
+    )
+    backup = FakeStructuredChatModel(
+        label="backup", answers={"classify_submission": classification_answer("bug_report")}
+    )
+    built = two_providers(monkeypatch, primary, backup)
+
+    model = with_fallback.build_structured_model_with_fallback(
+        "classify", ClassifySubmissionOutput, temperature=0
+    )
     assert isinstance(model, RunnableWithFallbacks)
     assert built == [("classify", None), ("classify", "anthropic")]
 
-    result = invoke_structured(
-        model, ClassifySubmissionOutput, Classification, [("human", "hello")]
-    )
+    result = invoke_structured(model, Classification, [("human", "hello")])
     assert result.category == "bug_report"
     assert primary.titles_called() == ["classify_submission"]
     assert backup.titles_called() == ["classify_submission"]
+
+
+def test_fallback_is_not_called_when_the_primary_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    primary = FakeStructuredChatModel(
+        label="primary", answers={"classify_submission": classification_answer("billing_issue")}
+    )
+    backup = FakeStructuredChatModel(
+        label="backup", answers={"classify_submission": classification_answer("spam")}
+    )
+    two_providers(monkeypatch, primary, backup)
+    model = with_fallback.build_structured_model_with_fallback("classify", ClassifySubmissionOutput)
+    result = invoke_structured(model, Classification, [("human", "hello")])
+    assert result.category == "billing_issue"
+    assert backup.titles_called() == []
+
+
+def test_classify_gets_a_real_classification_through_the_chain(
+    monkeypatch: pytest.MonkeyPatch, raw: RawSubmission
+) -> None:
+    primary = FakeStructuredChatModel(
+        label="primary", answers={"classify_submission": RuntimeError("rate limited")}
+    )
+    backup = FakeStructuredChatModel(
+        label="backup", answers={"classify_submission": classification_answer("billing_issue")}
+    )
+    two_providers(monkeypatch, primary, backup)
+    classification = classify({"raw_submission": raw})["classification"]
+    assert classification is not None
+    assert classification.category == "billing_issue"
+    assert failed_soft_nodes(classification=classification) == []
 
 
 def test_fallback_build_error_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -197,4 +246,4 @@ def test_fallback_build_error_propagates(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
     monkeypatch.setenv("TRIAGE_FALLBACK_PROVIDERS", "mistral")
     with pytest.raises(Exception, match="MISTRAL_API_KEY"):
-        with_fallback.build_chat_model_with_fallback("classify")
+        with_fallback.build_structured_model_with_fallback("classify", ClassifySubmissionOutput)
