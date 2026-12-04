@@ -16,7 +16,9 @@ This repo rebuilds that core in Python with LangGraph:
 - the same five tools with the same SQL;
 - the same seven model providers and fallback chain;
 - the same pause for human approval, saved in Postgres so it survives a
-  restart.
+  restart;
+- the same guardrails the TypeScript agent added on 2026-12-04 (see
+  "Guardrails" below).
 
 The Next.js app, sign-in, the operator dashboard, and the webhook stay in
 the TypeScript repo. This is the agent part only.
@@ -45,7 +47,9 @@ START -> classify -> enrich -> propose -> human_approval
 
 Every model call is "fail-soft". If the model is down or a key is missing,
 the node returns a safe default (`other`, or `no_action`) instead of
-crashing.
+crashing. A run like that still reaches the pause, but the CLI marks it
+`degraded: yes`, because the operator is looking at a default, not the
+agent's answer.
 
 ## Safety defaults
 
@@ -70,7 +74,43 @@ These are on unless you turn them off on purpose.
    TypeScript repo) and save state in different formats. Do not point this
    repo's checkpointer at the TypeScript agent's database.
 5. **Tests are offline.** The test suite clears every agent setting and
-   blocks database connections and HTTP posts. It needs no keys.
+   anything that looks like a credential, turns tracing off, and blocks
+   database connections and every HTTP request. It needs no keys.
+
+## Guardrails
+
+The TypeScript agent fixed these gaps on 2026-12-04 (its task 21, found by
+the Guardrail Lab). This port has the same fixes.
+
+1. **The fallback chain keeps structured output (W2).** Each provider's model
+   gets structured output first, then the models are chained. If the first
+   provider fails or answers in the wrong shape, the next one's parsed
+   answer is used.
+2. **A fail-soft run is marked degraded (W2).** `triage run` and
+   `triage show` print `degraded: yes (classify, propose ...)` when a node
+   fell back to its default. The check is `fail_soft.failed_soft_nodes`.
+3. **Only billing and abuse can text the operator (W3).** If the model picks
+   `escalate_sms` for any other category, `propose` turns it into
+   `draft_for_human` and says why in the reasoning. `execute` refuses an
+   `escalate_sms` for any other category too, so an old or edited
+   checkpoint cannot send one.
+4. **One key per text (W4).** `execute` makes an idempotency key from the
+   thread id and the action and sends it as `X-Request-Id`. The SMS provider
+   refuses a second send with the same key. With no thread id, nothing is
+   sent.
+5. **A text counts only with a receipt (W5).** A send is a success only when
+   the provider returns a message id. A dry run (no key, or `TRIAGE_EXECUTE`
+   off) is `failed` with `delivery: "dry_run"`, never `success`. A provider
+   duplicate (409) is `success` with `delivery: "duplicate"` and no new text.
+6. **One decision per thread.** `triage resume` claims the thread before it
+   resumes, with one insert into a `triage_decision_claims` table in the
+   checkpointer's database. If two decisions race, one wins and the other is
+   refused before anything runs. A thread that crashes after its claim
+   cannot be decided again.
+7. **Who decided is recorded.** `triage resume --decided-by you@example.com`
+   stores the name with the claim. Without it, the record says
+   `unknown: no session identity at decision time`, the same words as the
+   TypeScript runner.
 
 ## Quick start
 
@@ -210,6 +250,10 @@ execute gate: TRIAGE_EXECUTE is off (approved actions are dry runs)
 }
 ```
 
+Since 2026-12-04, `run` and `show` also print a `degraded:` line, `show`
+prints the decision record, and `resume` adds a `decidedBy` field. The
+transcript above is from before that change and does not show them.
+
 Deciding the same thread twice is refused, as in the TypeScript app:
 
 ```
@@ -223,6 +267,7 @@ Other commands:
 uv run triage show --thread-id <id>          # print a thread's saved state
 uv run triage run --file my-submission.json  # fixture-shaped or RawSubmission JSON
 uv run triage resume --thread-id <id> --decision edited --edited-payload '{"folder": "ideas"}'
+uv run triage resume --thread-id <id> --decision approved --decided-by you@example.com
 ```
 
 ## Tests
@@ -233,12 +278,20 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy                      # strict
 ```
 
+On 2026-12-04 the offline suite printed `234 passed, 3 skipped` (the three
+skips are the live Postgres tests).
+
 The offline suite covers graph wiring and routing, schema parity, the
 prompts and tool descriptions (read straight from the TypeScript files when
 that repo is next to this one), every node with a scripted fake model, the dry-run gate, the
-read-only tools' SQL, the model factory and fallback chain, settings, the
-CLI, the parity script's failure paths, and pause and resume on the
-in-memory checkpointer across a rebuilt graph.
+read-only tools' SQL, the model factory and fallback chain, the guardrails
+above, settings, the CLI, the parity script's failure paths, and pause and
+resume on the in-memory checkpointer across a rebuilt graph.
+
+Offline is the default. The TypeScript suite switched to the same rule on
+2026-12-04 and opts in to live tests with `TRIAGE_LIVE_TESTS=1`. This repo
+has no live model tests, so it keeps its own opt-in for its one live test,
+shown next.
 
 The live test runs against a **local** throwaway Postgres only. It refuses
 any other host and is skipped unless you set the URL:
@@ -249,11 +302,18 @@ TRIAGE_TEST_DATABASE_URL=postgresql://postgres@localhost:5434/triage_py \
 ```
 
 It runs the CLI as two separate processes (pause, then resume), then a third
-to read the finished thread back. It also resumes with a fresh connection
+to read the finished thread back. It also creates the `triage_decision_claims`
+table and writes one claim row. It also resumes with a fresh connection
 pool, and checks the read-only tools and the READ ONLY guard against
 `sql/local-schema.sql`.
 
 ## Parity with the TypeScript agent
+
+**Code parity:** as of 2026-12-04 this port matches TypeScript `main` at
+`f305fcb` (the merge of `bundle/guardrail-gaps-2026-12-04`). The prompt,
+tool-description, schema, and fail-soft tests read that checkout's files and
+pass. That is a check of the code, not a new model run: the last live run is
+the 2026-12-01 result below.
 
 ```bash
 uv run python scripts/parity.py --provider mistral
@@ -274,7 +334,9 @@ Node packages.
   will query it.
 - A fail-soft answer is shown as an error and never counted as agreement.
 
-**First result (2026-12-02 UTC, run 2026-12-01 Eastern):** on Gemini
+**First result (2026-12-02 UTC, run 2026-12-01 Eastern):** this live run
+predates the 2026-12-04 guardrail changes (the propose prompt now limits
+`escalate_sms` to billing and abuse). On Gemini
 (`gemini-2.5-flash` on both sides, no fallback, no database), both agents gave
 the same category and the same action on all 5 fixtures, and all 5
 categories matched the fixture's expected category. The full table is in
@@ -296,6 +358,8 @@ it produced no results.
 | `agent/model.ts` | `src/triage_agent/model.py` |
 | `agent/model-config.ts` | `src/triage_agent/model_config.py` |
 | `agent/with-fallback.ts` | `src/triage_agent/with_fallback.py` |
+| `agent/fail-soft.ts` | `src/triage_agent/fail_soft.py` |
+| `agent/idempotency.ts` | `src/triage_agent/idempotency.py` |
 | `agent/checkpointer.ts` | `src/triage_agent/checkpointer.py` |
 | `agent/nodes/classify.ts` | `src/triage_agent/nodes/classify.py` |
 | `agent/nodes/enrich.ts` | `src/triage_agent/nodes/enrich.py` |
@@ -314,10 +378,12 @@ it produced no results.
 | `db/client.ts` | `src/triage_agent/db.py` |
 | `db/schema.ts` and `db/migrations/` (agent tables) | `sql/local-schema.sql` |
 | `lib/triage-runner.ts` (start and resume, without its DB bookkeeping) | `src/triage_agent/cli.py` |
+| `lib/triage-runner.ts` atomic claim and `decidedBy` audit field | `src/triage_agent/claims.py` |
 | `flattenPayloadToBody` in `lib/triage-runner.ts` | `src/triage_agent/fixtures.py` |
 | (no TS file: `withStructuredOutput` options) | `src/triage_agent/structured.py` |
 | (no TS file: JS formatting rules) | `src/triage_agent/_compat.py` |
-| `__tests__/agent/*.test.ts` | `tests/` |
+| `__tests__/agent/*.test.ts`, `__tests__/lib/*.test.ts` | `tests/` |
+| `__tests__/setup.ts` (offline guard) | `tests/conftest.py` |
 | `__tests__/fixtures/submissions.json` | `tests/fixtures/submissions.json` (byte-identical) |
 | SDK port `scripts/parity.ts`, `parity-langgraph-runner.ts` | `scripts/parity.py`, `scripts/parity_langgraph_runner.ts` |
 
@@ -341,24 +407,45 @@ came from.
   OpenTelemetry spans, Sentry, the Better Stack heartbeat, and the 25-case
   accuracy eval behind `EVAL.md`.
 - `lib/triage-runner.ts` also writes `submission`, `triage_runs`, and
-  audit-log rows. The CLI does not, because those are database writes. Its
-  thread id is a new uuid, not a `triage_runs.id`.
+  audit-log rows. The CLI does not. Its thread id is a new uuid, not a
+  `triage_runs.id`.
+- The runner's 2026-12-04 guardrails are ported in this shape instead:
+  - The atomic claim is an insert into `triage_decision_claims` (in the
+    checkpointer's database), not a conditional update of `triage_runs`.
+    That row also holds `decided_by`, which the TypeScript runner writes
+    to its `claimed`, `executed`, `rejected`, and `failed` audit rows.
+  - The approver comes from `--decided-by`, not a signed-in session.
+  - A degraded run is printed (`degraded: yes`) and logged. The TypeScript
+    runner also skips its Better Stack heartbeat and writes a `degraded`
+    audit row; this port has neither a heartbeat nor an audit table, so
+    there is nothing to skip.
+  - The dashboard's "Needs attention" badge and "Approved, but not
+    finished" card become lines in `triage show`.
 
 **Safety additions**
 
 - The `TRIAGE_EXECUTE` gate, and a `dryRun` field in the two mutating tools'
-  results (both from the SDK port).
+  results (both from the SDK port). When the gate stops a text,
+  `escalate_sms` reports `status: "dry_run"` and `success: false`, the same
+  as the SMS layer's own dry run, so `execute` records it as `failed`.
 - READ ONLY transactions for the read-only tools and the settings read.
 
 **Library differences, found while building**
 
 - **Fallback chain.** In LangChain JS, `withFallbacks()` returns an object
   without `withStructuredOutput`, so with `TRIAGE_FALLBACK_PROVIDERS` set,
-  every classify and propose call fails soft. The SDK port found and
-  reported this on 2026-08-05, and `agent/with-fallback.ts` still has the
-  same shape. In LangChain Python, the fallback wrapper passes
-  `with_structured_output` through to every model, so the same code works.
-  `tests/test_model.py` shows it with fake models.
+  every classify and propose call failed soft. The SDK port reported this on
+  2026-08-05, and the TypeScript agent fixed it on 2026-12-04 (W2) by
+  applying structured output to each model first. In LangChain Python the
+  old order worked, because the fallback wrapper passes
+  `with_structured_output` through, but this port now uses the TypeScript
+  order too. `tests/test_model.py` shows it with fake models.
+- **Config in a node.** LangGraph only hands a node its run config (where
+  the thread id lives) if the `config` parameter's type is one it knows.
+  With `from __future__ import annotations`, langgraph 1.2.25 sees the text
+  `"RunnableConfig | None"`, does not accept it, warns, and passes nothing.
+  So `execute` takes `config: RunnableConfig` with no default. The
+  TypeScript node takes `config?`. Found while porting W4 on 2026-12-04.
 - **A bad resume value sticks in LangGraph Python.** With langgraph 1.2.25,
   if a resume value fails inside `human_approval`, the next resume on that
   thread replays the old bad value. A scratch script showed LangGraph JS

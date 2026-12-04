@@ -45,8 +45,15 @@ stop and re-read this note: portfolio work goes in `bam-landing-page`.
   runs before any connection is opened.
 - Read-only tools open READ ONLY transactions, so Postgres itself refuses a
   write from them.
-- The offline test suite blocks `psycopg.connect` and `httpx.post` and clears
-  every agent env var. It needs no database and no API key.
+- The offline test suite blocks `psycopg.connect`, `httpx.post`, and every
+  httpx client request, clears every agent env var and anything
+  credential-shaped, and turns tracing off. It needs no database and no API
+  key.
+- `escalate_sms` texts only for `billing_issue` and `abuse`, sends one
+  idempotency key per thread, and counts a text as sent only with a provider
+  message id. `triage resume` claims the thread first, so one decision runs.
+  Do not loosen these without BAM (they port the TypeScript agent's
+  2026-12-04 guardrail fixes).
 - The live Postgres test refuses any host but localhost and only runs when
   `TRIAGE_TEST_DATABASE_URL` is set.
 - Never point this repo's checkpointer (`STORAGE_DATABASE_URL_UNPOOLED`) at
